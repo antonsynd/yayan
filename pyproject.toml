@@ -1,0 +1,48 @@
+[project]
+name = "yayan"
+version = "0.1.0"
+description = "TTS for reconstructed Middle and Old Chinese, built on a fine-tuned phoneme-input model"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+# Characters -> Middle/Old Chinese IPA
+frontend = [
+    "tshet-uinh>=0.1.0",  # MIT; rhyme-book data
+    "pypinyin>=0.56.0",  # MIT
+    "opencc>=1.4.2",  # Apache-2.0
+]
+# Kokoro-82M inference with raw phoneme input
+kokoro = [
+    "kokoro>=0.9.4",
+    "huggingface_hub",
+    "soundfile",
+]
+# Phone-error-rate evaluation with a universal phone recognizer
+eval = [
+    "onnxruntime>=1.17",
+    "kaldi-native-fbank>=1.20",
+    "soundfile>=0.12",
+    "soxr>=0.3",
+    "huggingface_hub>=0.23",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+"yayan.frontend" = ["THIRD_PARTY_NOTICES.txt"]
