@@ -29,6 +29,7 @@ eval = [
     "soundfile>=0.12",
     "soxr>=0.3",
     "huggingface_hub>=0.23",
+    "praat-parselmouth>=0.4.5",  # GPL-3.0-or-later; F0 tracking for tone, imported not bundled
 ]
 dev = [
     "pytest>=8.0",

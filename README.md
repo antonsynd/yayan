@@ -10,11 +10,26 @@ No recordings of the language exist, so yayan does not learn it from audio. A de
 |---|---|
 | Characters → Middle Chinese IPA | Working: five reconstructions, polyphone disambiguation |
 | Stock Kokoro from raw phonemes | Working, as the un-fine-tuned baseline |
-| Phone-error-rate evaluation | Working; tone is not evaluated |
+| Phone-error-rate evaluation | Working |
+| Tone evaluation (F0 shape) | Working for direction in connected speech; not for register |
 | Fine-tuning | Not started |
 | Old Chinese | Stub only |
 
-Baseline on one Tang quatrain (登鸛雀樓) through stock Kokoro with a Mandarin voice: 61% phone error rate, 37% feature-weighted, with affricates scored as stop plus fricative. The model devoices the voiced obstruents and drops most stop codas. The recognizer's own error is 4–17% on real Mandarin sentences.
+## Measurements so far
+
+All on stock Kokoro, no fine-tuning. Phone error rate (PER) is from the ZIPA recognizer; "weighted" discounts near-misses by articulatory distance.
+
+| What | PER | Weighted |
+|---|---|---|
+| Real human Mandarin syllables, isolated (recognizer floor) | about 25% | about 13% |
+| Real human Mandarin, same syllables inside a word | 17% | 6% |
+| Kokoro, plain Mandarin syllables, in a carrier phrase | 21% | 8% |
+| Kokoro, Middle-Chinese-like probe syllables, in a carrier phrase | 53% | 27% |
+| Kokoro, one Tang quatrain (登鸛雀樓) from the front end | 61% | 37% |
+
+- Stock Kokoro degrades badly on isolated syllables (67% PER on plain Mandarin, against 21% in a carrier), so probing uses a carrier phrase by default. Carrier choice moves scores by about 10 points; compare only runs with the same carrier.
+- The voice decides which phones come out. On the probe list, the Mandarin voice kept 0 of 9 voiced obstruents voiced; the Spanish voice kept 8 of 9 and also kept stop codas.
+- Tone: in connected speech Kokoro follows the rising and falling arrows on Middle-Chinese-like syllables as well as Mandarin ones (36 of 36 each in a controlled grid); the level arrow is unreliable (17 of 36). The F0 method agrees with Kokoro's own Mandarin tones 79% of the time on held-out sentences, which is the practical ceiling. On isolated syllables the arrows barely matter.
 
 ## Setup
 
@@ -43,8 +58,11 @@ Model weights download on first use into `$HF_HOME`, which the scripts default t
 # Score audio against the intended IPA
 .venv/bin/python scripts/eval_per.py output/speak/manifest.json
 
-# Feed hand-written IPA syllables straight to stock Kokoro
-.venv/bin/python scripts/probe_kokoro.py [--input items.txt]
+# Feed hand-written IPA syllables to stock Kokoro, each inside a carrier phrase
+.venv/bin/python scripts/probe_kokoro.py [--input items.txt] [--voice ef_dora] [--isolated]
+
+# Score tone shape (level / rising / falling) from F0
+.venv/bin/python scripts/eval_tone.py output/speak/manifest.json
 ```
 
 ## Layout
@@ -56,7 +74,7 @@ Model weights download on first use into `$HF_HOME`, which the scripts default t
 | `src/yayan/ipa/` | IPA tokenizer and 18D articulatory feature encoder, ported from phonon |
 | `src/yayan/kokoro/` | Kokoro vocabulary, IPA → Kokoro symbol mapping, raw-phoneme synthesis |
 | `src/yayan/kokoro/middle_chinese.py` | Lossy bridge into stock Kokoro; lists every substitution |
-| `src/yayan/eval/` | ZIPA phone recognizer (ONNX) and phone-error-rate scoring |
+| `src/yayan/eval/` | ZIPA phone recognizer (ONNX), phone-error-rate scoring, F0 tone-shape scoring |
 
 ## Reconstructions
 

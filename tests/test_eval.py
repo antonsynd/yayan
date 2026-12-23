@@ -10,7 +10,9 @@ from yayan.eval.scoring import (
     phones,
     removed_characters_in,
     score,
+    score_target,
     substitution_cost,
+    target_phone_span,
 )
 
 
@@ -98,3 +100,47 @@ def test_aggregate_pools_by_reference_length():
     summary = aggregate([score(["t"], ["d"]), score(list("abc"), list("abc"))])
     assert summary["per"] == pytest.approx(0.25)
     assert summary["top_substitutions"] == [["t", "d", 1]]
+
+
+def test_target_phone_span_follows_normalization():
+    ipa = "wo↓ tɕʰa→ xau↓"
+    span = [4, 8]
+    assert ipa[slice(*span)] == "tɕʰa"
+    assert target_phone_span(ipa, span) == (2, 5)
+    assert target_phone_span(ipa, span, Normalization.none())[0] > 2  # the arrow is a token
+
+
+@pytest.mark.parametrize("span", [[2, 2], [0, 99], [-1, 2], [0, 2]])
+def test_target_phone_span_rejects_bad_spans(span):
+    with pytest.raises(ValueError):
+        target_phone_span("atʰa", span)  # [0, 2] separates t from its aspiration
+
+
+def test_target_score_ignores_errors_in_the_carrier():
+    result = score_target(list("woNAxau"), list("vuNAsa"), 2, 4)
+    assert result["per"] == 0.0
+    assert result["ref_phones"] == result["hyp_phones"] == ["N", "A"]
+
+
+def test_target_score_counts_its_own_errors_and_adjacent_insertions():
+    ref = ["w", "t", "a", "x"]
+    result = score_target(ref, ["w", "ə", "d", "a", "n", "x"], 1, 3)
+    assert (result["substitutions"], result["insertions"], result["deletions"]) == (1, 2, 0)
+    assert result["edge_insertions"] == 2
+    assert result["per"] == pytest.approx(1.5)
+    assert 0 < result["weighted_per"] < result["per"]
+    dropped = score_target(ref, ["w", "t", "x"], 1, 3)
+    assert (dropped["deletions"], dropped["ref_length"]) == (1, 2)
+
+
+def test_insertions_outside_the_target_gap_are_not_counted():
+    result = score_target(["w", "a", "x"], ["m", "w", "a", "x", "m"], 1, 2)
+    assert result["insertions"] == 0
+
+
+def test_target_spanning_the_utterance_equals_the_plain_score():
+    ref, hyp = list("tan"), list("xdaŋk")
+    whole, target = score(ref, hyp), score_target(ref, hyp, 0, 3)
+    assert target.pop("edge_insertions") == 0
+    assert target == whole
+    assert aggregate([target])["per"] == whole["per"]

@@ -310,3 +310,83 @@ def aggregate(items: Iterable[dict], top: int = 15) -> dict:
         "top_deletions": dels.most_common(top),
         "unknown_to_encoder": sorted({p for i in items for p in i["unknown_to_encoder"]}),
     }
+
+
+# ---------------------------------------------------------------------------
+# Target spans (an item synthesized or recorded inside a longer utterance)
+# ---------------------------------------------------------------------------
+
+
+def target_phone_span(
+    ipa: str, span: Sequence[int], norm: Normalization = Normalization()
+) -> tuple[int, int]:
+    """Turn a character span of ``ipa`` into an index range of ``phones(ipa, norm)``.
+
+    ``span`` is ``[start, end)`` in characters, so a manifest stays valid under
+    any normalization options.
+
+    Raises:
+        ValueError: if the span is out of range or cuts through a phone.
+    """
+    start, end = span
+    if not 0 <= start < end <= len(ipa):
+        raise ValueError(f"bad target span {list(span)} for {ipa!r}")
+    head, target, tail = (phones(part, norm) for part in (ipa[:start], ipa[start:end], ipa[end:]))
+    if head + target + tail != phones(ipa, norm):
+        raise ValueError(f"target span {list(span)} cuts through a phone in {ipa!r}")
+    return len(head), len(head) + len(target)
+
+
+def _target_steps(alignment: Alignment, start: int, end: int) -> tuple[list[Step], int]:
+    """The steps belonging to reference phones ``[start, end)``.
+
+    An insertion belongs to the target if it falls anywhere between the last
+    reference phone before the target and the first one after it.  Insertions
+    at those two edges could be the context's instead, so they are also
+    counted; in an isolated utterance every insertion is the target's.
+    """
+    steps: list[Step] = []
+    edge_insertions = 0
+    position = 0  # reference phones consumed so far
+    for step in alignment.steps:
+        if step.ref is None:
+            if start <= position <= end:
+                steps.append(step)
+                edge_insertions += (position == start and start > 0) or (
+                    position == end and end < alignment.ref_length
+                )
+            continue
+        if start <= position < end:
+            steps.append(step)
+        position += 1
+    return steps, edge_insertions
+
+
+def score_target(ref: Sequence[str], hyp: Sequence[str], start: int, end: int) -> dict:
+    """Score only ``ref[start:end]``, aligned as part of the whole utterance.
+
+    Returns the same keys as :func:`score` (so :func:`aggregate` accepts it),
+    with ``hyp_phones`` the recognized phones attributed to the target, plus
+    ``edge_insertions``: how many insertions sit on a target/context boundary.
+    """
+    plain, edges = _target_steps(align(ref, hyp), start, end)
+    weighted, _ = _target_steps(align(ref, hyp, weighted=True), start, end)
+    plain_part = Alignment(tuple(plain))
+    weighted_part = Alignment(tuple(weighted))
+    result_ref = [s.ref for s in plain if s.ref is not None]
+    result_hyp = [s.hyp for s in plain if s.hyp is not None]
+    used = set(result_ref) | set(result_hyp)
+    return {
+        "ref_phones": result_ref,
+        "hyp_phones": result_hyp,
+        "ref_length": len(result_ref),
+        "substitutions": plain_part.substitutions,
+        "insertions": plain_part.insertions,
+        "deletions": plain_part.deletions,
+        "per": plain_part.error_rate,
+        "weighted_distance": weighted_part.distance,
+        "weighted_per": weighted_part.error_rate,
+        "edge_insertions": edges,
+        "alignment": [[s.op, s.ref, s.hyp] for s in plain],
+        "unknown_to_encoder": sorted(p for p in used if feature_vector(p) is None),
+    }

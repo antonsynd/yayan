@@ -6,6 +6,14 @@ from .vocab import DEFAULT_REPO_ID
 
 SAMPLE_RATE = 24_000
 DEFAULT_VOICE = "zf_xiaobei"  # a Mandarin voice
+# One unit of the model's predicted duration. KModel stretches its features by
+# these durations and the decoder emits 600 samples per frame, so the audio is
+# exactly sum(durations) * 600 samples long.
+SAMPLES_PER_FRAME = 600
+# Sounds come out about 3 frames (75 ms) before their predicted slot: measured
+# on sibilant edges and voicing onsets, and Kokoro's own
+# KPipeline.join_timestamps subtracts the same 3 frames.
+LEAD_FRAMES = 3
 
 
 class KokoroSynthesizer:
@@ -36,6 +44,29 @@ class KokoroSynthesizer:
             ValueError: on an empty or over-long string, or on any symbol outside
                 the vocabulary (``KModel`` would otherwise skip it silently).
         """
+        return self.model(phonemes, self._style(phonemes, voice), speed).numpy()
+
+    def synthesize_with_spans(self, phonemes: str, voice: str, speed: float = 1.0):
+        """Like :meth:`synthesize`, but return ``(audio, spans)``.
+
+        ``spans`` holds one ``(start_s, end_s)`` per character of ``phonemes``,
+        taken from the durations the model itself predicted and rendered with,
+        moved `LEAD_FRAMES` earlier. Expect errors of a frame or two (25-50 ms).
+        Leading and trailing silence belong to no symbol.
+        """
+        output = self.model(phonemes, self._style(phonemes, voice), speed, return_output=True)
+        audio = output.audio.numpy()
+        durations = output.pred_dur.tolist()  # begin marker, one per symbol, end marker
+        if len(durations) != len(phonemes) + 2 or sum(durations) * SAMPLES_PER_FRAME != len(audio):
+            raise RuntimeError("Kokoro's durations do not match its audio; spans would be wrong")
+        edges = [durations[0] - LEAD_FRAMES]
+        for duration in durations[1:-1]:
+            edges.append(edges[-1] + duration)
+        times = [max(0, edge) * SAMPLES_PER_FRAME / SAMPLE_RATE for edge in edges]
+        return audio, list(zip(times, times[1:]))
+
+    def _style(self, phonemes: str, voice: str):
+        """Check the phoneme string and return the voice's style vector for it."""
         unknown = sorted({c for c in phonemes if c not in self.vocab})
         if unknown:
             raise ValueError(f"symbols not in Kokoro vocab: {unknown}")
@@ -43,5 +74,4 @@ class KokoroSynthesizer:
         if not 0 < len(phonemes) <= limit:
             raise ValueError(f"need 1..{limit} phonemes, got {len(phonemes)}")
         # The voice file holds one style vector per phoneme-string length.
-        ref_s = self._voice(voice)[len(phonemes) - 1]
-        return self.model(phonemes, ref_s, speed).numpy()
+        return self._voice(voice)[len(phonemes) - 1]

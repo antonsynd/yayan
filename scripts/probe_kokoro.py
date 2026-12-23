@@ -3,6 +3,11 @@
 
     python scripts/probe_kokoro.py [--input items.txt] [--voice zf_xiaobei]
 
+With --carrier each item is synthesized inside a carrier phrase; the manifest
+then has the whole phrase as ``ipa``, the item as ``target_ipa`` and its
+character range within ``ipa`` as ``target_span``, which eval_per.py scores
+separately.
+
 Weights are cached under $HF_HOME (default: <repo>/.hf-cache).
 """
 
@@ -25,6 +30,18 @@ DEFAULT_ITEMS = (
     "ma ni xau"
 ).split()
 
+# 我说 ___ 好, in Kokoro's Mandarin conventions. The target sits between a vowel
+# and a fricative, so no carrier stop or affricate can absorb a coda stop.
+DEFAULT_CARRIER = "wo↓ ʂwo→ {} xau↓"
+
+
+def in_carrier(item: str, carrier: str) -> tuple[str, list[int]]:
+    """Place ``item`` in ``carrier``; return the phrase and the item's char span."""
+    if carrier.count("{}") != 1:
+        raise ValueError(f"carrier needs exactly one {{}}: {carrier!r}")
+    prefix, suffix = carrier.split("{}")
+    return prefix + item + suffix, [len(prefix), len(prefix) + len(item)]
+
 
 def read_items(path: Path) -> list[str]:
     """One IPA item per line; blank lines and lines starting with # are skipped."""
@@ -39,7 +56,19 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=ROOT / "output" / "probe")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--speed", type=float, default=1.0)
+    parser.add_argument(
+        "--carrier",
+        default=DEFAULT_CARRIER,
+        help="phrase each item is said inside; {} marks the item (default: %(default)r)",
+    )
+    parser.add_argument(
+        "--isolated",
+        action="store_true",
+        help="say each item alone (stock Kokoro degrades badly on isolated syllables)",
+    )
     args = parser.parse_args()
+    if args.isolated:
+        args.carrier = None
 
     import numpy as np
     import soundfile as sf
@@ -52,7 +81,8 @@ def main() -> None:
     synth = KokoroSynthesizer(device=args.device)
     manifest = []
     synth_seconds = 0.0
-    for index, ipa in enumerate(items):
+    for index, item in enumerate(items):
+        ipa, span = (item, None) if args.carrier is None else in_carrier(item, args.carrier)
         mapped = map_ipa(ipa, synth.vocab)
         entry = {
             "ipa": ipa,
@@ -61,7 +91,10 @@ def main() -> None:
             "unsupported": mapped.unsupported_items,
             "voice": args.voice,
         }
-        if mapped.kokoro_phonemes.strip():
+        if span is not None:
+            entry.update(target_ipa=item, target_span=span, carrier=args.carrier)
+        # Never synthesize a bare carrier for an item Kokoro cannot say at all.
+        if map_ipa(item, synth.vocab).kokoro_phonemes.strip():
             start = time.perf_counter()
             audio = synth.synthesize(mapped.kokoro_phonemes, args.voice, args.speed)
             synth_seconds += time.perf_counter() - start

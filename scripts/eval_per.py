@@ -2,7 +2,10 @@
 """Phone error rate of synthesized audio against its intended IPA.
 
 The manifest is a JSON list of objects with ``ipa`` (intended IPA) and ``wav``
-(path relative to the manifest's directory); other keys are ignored.
+(path relative to the manifest's directory).  An entry may also carry
+``target_span``, a ``[start, end)`` character range of ``ipa``: errors are then
+also reported for that span alone (an entry without it is its own target).
+Other keys are ignored.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ from pathlib import Path
 import _common  # noqa: F401  (sets the HF_HOME default)
 
 from yayan.eval import Normalization, aggregate, load_recognizer, phones, score
-from yayan.eval.scoring import removed_characters_in
+from yayan.eval.scoring import removed_characters_in, score_target, target_phone_span
 
 FLAGS = [f.name for f in fields(Normalization)]
 
@@ -58,6 +61,8 @@ def main(argv=None) -> int:
         try:
             wav = args.manifest.parent / entry["wav"]
             ref = phones(entry["ipa"], norm)
+            span = entry.get("target_span")
+            target = None if span is None else target_phone_span(entry["ipa"], span, norm)
             heard = recognizer.recognize(wav)
         except Exception as error:  # one bad item must not lose the run (ONNX errors included)
             failures.append({"index": index, "wav": entry.get("wav"), "error": str(error)})
@@ -66,12 +71,20 @@ def main(argv=None) -> int:
         removed.update(removed_characters_in(entry["ipa"], norm))
         # Reference phones the recognizer cannot spell are guaranteed errors.
         unproducible.update(p for p in ref if not _spellable(p, inventory))
-        results.append(
-            {"index": index, "wav": entry["wav"], "ipa": entry["ipa"], "raw_hyp": heard, **score(ref, hyp)}
-        )
+        result = {"index": index, "wav": entry["wav"], "ipa": entry["ipa"], "raw_hyp": heard, **score(ref, hyp)}
+        if target is not None:
+            result["target"] = score_target(ref, hyp, *target)
+        results.append(result)
 
     summary = aggregate(results, top=args.top)
     summary["failed"] = len(failures)
+    target_summary = None
+    if any("target" in item for item in results):
+        # An entry with no span is all target.
+        target_summary = aggregate([item.get("target", item) for item in results], top=args.top)
+        target_summary["edge_insertions"] = sum(
+            item.get("target", {}).get("edge_insertions", 0) for item in results
+        )
     report = {
         "manifest": str(args.manifest),
         "recognizer": recognizer.name,
@@ -79,6 +92,7 @@ def main(argv=None) -> int:
         "removed_from_reference": dict(removed),
         "unproducible_reference_phones": dict(unproducible),
         "summary": summary,
+        "target_summary": target_summary,
         "items": results,
         "failures": failures,
     }
@@ -88,6 +102,20 @@ def main(argv=None) -> int:
     print_report(report)
     print(f"\nresults: {output}")
     return 1 if failures or not results else 0
+
+
+def _print_totals(label: str, s: dict) -> None:
+    failed = f", {s['failed']} failed" if "failed" in s else ""
+    print(
+        f"\n{label}: PER {s['per']:.1%}  weighted PER {s['weighted_per']:.1%}  "
+        f"(S={s['substitutions']} I={s['insertions']} D={s['deletions']} N={s['ref_length']}, "
+        f"{s['items']} items{failed})"
+    )
+    if s["top_substitutions"]:
+        print("substitutions (ref→hyp): " + ", ".join(f"{r}→{h} ×{c}" for r, h, c in s["top_substitutions"]))
+    for name, key in (("insertions", "top_insertions"), ("deletions", "top_deletions")):
+        if s[key]:
+            print(f"{name}: " + ", ".join(f"{p} ×{c}" for p, c in s[key]))
 
 
 def _spellable(phone: str, inventory: set[str]) -> bool:
@@ -113,20 +141,22 @@ def print_report(report: dict) -> None:
         )
         print(f"       ref: {' '.join(item['ref_phones'])}")
         print(f"       hyp: {' '.join(item['hyp_phones'])}")
+        if "target" in item:
+            t = item["target"]
+            print(
+                f"       target: PER {t['per']:.1%}  wPER {t['weighted_per']:.1%}  "
+                f"ref: {' '.join(t['ref_phones'])}  hyp: {' '.join(t['hyp_phones'])}"
+            )
     for failure in report["failures"]:
         print(f"{failure['index']:>3}  FAILED  {failure['wav']}: {failure['error']}")
 
     s = report["summary"]
-    print(
-        f"\ntotal: PER {s['per']:.1%}  weighted PER {s['weighted_per']:.1%}  "
-        f"(S={s['substitutions']} I={s['insertions']} D={s['deletions']} N={s['ref_length']}, "
-        f"{s['items']} items, {s['failed']} failed)"
-    )
-    if s["top_substitutions"]:
-        print("substitutions (ref→hyp): " + ", ".join(f"{r}→{h} ×{c}" for r, h, c in s["top_substitutions"]))
-    for label, key in (("insertions", "top_insertions"), ("deletions", "top_deletions")):
-        if s[key]:
-            print(f"{label}: " + ", ".join(f"{p} ×{c}" for p, c in s[key]))
+    _print_totals("total", s)
+    if report["target_summary"]:
+        t = report["target_summary"]
+        print()
+        _print_totals("target only", t)
+        print(f"insertions on a target/context boundary, counted as target: {t['edge_insertions']}")
     if report["unproducible_reference_phones"]:
         counts = ", ".join(f"{p} ×{c}" for p, c in report["unproducible_reference_phones"].items())
         print(f"reference phones the recognizer cannot emit: {counts}")

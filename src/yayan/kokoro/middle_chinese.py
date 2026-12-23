@@ -49,12 +49,26 @@ def _insert_after_nucleus(phonemes: str, mark: str) -> str:
     return phonemes + mark
 
 
+@dataclass(frozen=True)
+class SyllableSpan:
+    """Where one character's syllable sits in `KokoroText.phonemes`."""
+
+    char: str
+    ipa: str
+    start: int  # phonemes[start:end], tone arrow included
+    end: int
+    tone: str  # 平, 上, 去 or 入
+    contour: str  # Chao letters
+    arrow: str  # what the contour is reduced to, even when tones are not written
+
+
 @dataclass
 class KokoroText:
     phonemes: str
     ipa: str  # the intended IPA, without tone, for evaluation
     substituted: list[tuple[str, str]] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
+    syllables: list[SyllableSpan] = field(default_factory=list)
 
 
 def to_kokoro(
@@ -90,11 +104,18 @@ def to_kokoro(
         result.substituted += [s for s in mapped.substituted if s not in result.substituted]
         result.unsupported += [u for u in mapped.unsupported_items if u not in result.unsupported]
         phonemes = mapped.kokoro_phonemes
+        chao = contour(reading.tone, reading.voicing, convention)
+        arrow = tone_arrow(chao)
         if tones:
-            arrow = tone_arrow(contour(reading.tone, reading.voicing, convention))
             phonemes = _insert_after_nucleus(phonemes, arrow)
         if parts and parts[-1] not in _PAUSES.values():
             parts.append(syllable_separator)
+        start = sum(map(len, parts))
         parts.append(phonemes)
+        result.syllables.append(
+            SyllableSpan(
+                syllable.char, reading.ipa, start, start + len(phonemes), reading.tone, chao, arrow
+            )
+        )
     result.phonemes = "".join(parts).strip()
     return result
